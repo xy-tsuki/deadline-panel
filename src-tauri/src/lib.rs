@@ -7,6 +7,8 @@ mod material;
 mod state;
 mod db;
 mod commands;
+mod system;
+mod tray;
 
 use std::thread;
 use std::sync::Mutex;
@@ -16,13 +18,8 @@ use std::time::Duration;
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size};
-use tauri::image::Image;
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 #[cfg(windows)]
 use windows::Win32::Foundation::{HWND, POINT, RECT};
-#[cfg(windows)]
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITORINFO, MONITOR_DEFAULTTONEAREST, MonitorFromWindow,
@@ -46,6 +43,8 @@ use crate::db::{
 };
 use crate::panel_state::{PanelState, PanelVisibility};
 use crate::state::AppState;
+use crate::system::start_long_runtime_watchdog;
+use crate::tray::{handle_panel_menu_event, setup_tray};
 
 const PANEL_WIDTH: f64 = 372.0;
 static SETTINGS_WINDOW_CREATION: Mutex<()> = Mutex::new(());
@@ -57,23 +56,6 @@ const PANEL_GAP: f64 = 10.0;
 const PANEL_MARGIN: i32 = 18;
 const PANEL_POSITION_SETTING_KEY: &str = "panel_position";
 const PANEL_ANCHOR_POSITION_SETTING_KEY: &str = "panel_anchor_position_v2";
-const LONG_RUNTIME_RESTART_AFTER: Duration = Duration::from_secs(10 * 60 * 60);
-const LONG_RUNTIME_RESTART_RETRY: Duration = Duration::from_secs(5 * 60);
-#[cfg(windows)]
-const AUTOSTART_REG_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-#[cfg(windows)]
-const AUTOSTART_REG_VALUE: &str = "Deadline Panel";
-
-struct NativeMenuLabels {
-    show_panel: &'static str,
-    pause_panel: &'static str,
-    hide_15: &'static str,
-    hide_30: &'static str,
-    hide_60: &'static str,
-    reposition: &'static str,
-    quit: &'static str,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PanelPointerState {
@@ -93,11 +75,6 @@ struct PanelPointerState {
 struct PanelExpandResult {
     direction: &'static str,
     expanded: bool,
-}
-
-#[tauri::command]
-fn system_language() -> String {
-    system_native_language().to_string()
 }
 
 #[tauri::command]
@@ -439,25 +416,6 @@ fn reset_panel_position(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn show_panel_context_menu(app: AppHandle) -> Result<(), String> {
-    let expanded = app
-        .try_state::<AppState>()
-        .and_then(|state| state.panel.lock().ok().map(|panel| panel.expanded))
-        .unwrap_or(false);
-    let window = if expanded {
-        app.get_webview_window("panel")
-            .or_else(|| app.get_webview_window("main"))
-    } else {
-        app.get_webview_window("main")
-    };
-    let Some(window) = window else {
-        return Ok(());
-    };
-    let menu = build_panel_menu(&app).map_err(|error| error.to_string())?;
-    window.popup_menu(&menu).map_err(|error| error.to_string())
-}
-
-#[tauri::command]
 fn start_panel_drag(app: AppHandle) -> Result<(), String> {
     let Some(window) = app.get_webview_window("main") else {
         return Ok(());
@@ -515,22 +473,6 @@ fn start_panel_drag(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn finish_panel_drag(_app: AppHandle) -> Result<(), String> {
     Ok(())
-}
-
-#[tauri::command]
-fn quit_app(app: AppHandle) {
-    app.exit(0);
-}
-
-#[tauri::command]
-fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
-    autostart_enabled(&app).map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
-    set_autostart_enabled_native(&app, enabled).map_err(|error| error.to_string())?;
-    autostart_enabled(&app).map_err(|error| error.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -618,11 +560,11 @@ pub fn run() {
             commands::settings::set_app_setting,
             commands::settings::set_appearance_preferences,
             commands::tasks::schedule_notifications,
-            system_language,
+            commands::system::system_language,
             open_settings_window,
             show_panel,
             get_panel_visibility,
-            restart_app,
+            commands::system::restart_app,
             commands::settings::data_file_path,
             commands::settings::open_data_dir,
             commands::settings::backup_database,
@@ -638,12 +580,12 @@ pub fn run() {
             move_panel_window,
             remember_panel_position,
             reset_panel_position,
-            show_panel_context_menu,
+            tray::show_panel_context_menu,
             start_panel_drag,
             finish_panel_drag,
-            quit_app,
-            get_autostart_enabled,
-            set_autostart_enabled
+            commands::system::quit_app,
+            commands::system::get_autostart_enabled,
+            commands::system::set_autostart_enabled
         ])
         .run(tauri::generate_context!())
         .expect("error while running Deadline Panel");
@@ -795,264 +737,6 @@ fn sync_panel_visibility(app: &AppHandle) -> Result<(), String> {
     }
 
     emit_panel_visibility(app)
-}
-
-fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let menu = build_panel_menu(app.handle())?;
-    let icon = app
-        .default_window_icon()
-        .cloned()
-        .unwrap_or_else(|| Image::new(&[], 0, 0));
-
-    TrayIconBuilder::with_id("main-tray")
-        .tooltip("Deadline Panel")
-        .icon(icon)
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        // Menu events already use Builder::on_menu_event. A second global
-        // handler here executes each action twice, including restart.
-        .on_tray_icon_event(|tray, event| {
-            if matches!(event, TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }) {
-                let app = tray.app_handle();
-                report_panel_result(app, show_panel_collapsed(app, true, false));
-            }
-        })
-        .build(app)?;
-
-    Ok(())
-}
-
-fn refresh_tray_menu(app: &AppHandle) {
-    let Some(tray) = app.tray_by_id("main-tray") else {
-        return;
-    };
-    if let Ok(menu) = build_panel_menu(app) {
-        let _ = tray.set_menu(Some(menu));
-    }
-}
-
-fn build_panel_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    let labels = native_menu_labels(app);
-    let show = MenuItemBuilder::with_id("show_panel", labels.show_panel).build(app)?;
-    let pause = MenuItemBuilder::with_id("pause_panel", labels.pause_panel).build(app)?;
-    let hide_15 = MenuItemBuilder::with_id("hide_15", labels.hide_15).build(app)?;
-    let hide_30 = MenuItemBuilder::with_id("hide_30", labels.hide_30).build(app)?;
-    let hide_60 = MenuItemBuilder::with_id("hide_60", labels.hide_60).build(app)?;
-    let reposition = MenuItemBuilder::with_id("reposition_panel", labels.reposition).build(app)?;
-    let restart = MenuItemBuilder::with_id("restart", native_restart_label(app)).build(app)?;
-    let quit = MenuItemBuilder::with_id("quit", labels.quit).build(app)?;
-    MenuBuilder::new(app)
-        .item(&show)
-        .item(&pause)
-        .item(&hide_15)
-        .item(&hide_30)
-        .item(&hide_60)
-        .item(&reposition)
-        .separator()
-        .item(&restart)
-        .item(&quit)
-        .build()
-}
-
-fn handle_panel_menu_event(app: &AppHandle, id: &str) {
-    match id {
-        "show_panel" => {
-            report_panel_result(app, show_panel_collapsed(app, true, false));
-        }
-        "hide_15" => {
-            report_panel_result(app, hide_panel_for_duration(15, app));
-        }
-        "hide_30" => {
-            report_panel_result(app, hide_panel_for_duration(30, app));
-        }
-        "hide_60" => {
-            report_panel_result(app, hide_panel_for_duration(60, app));
-        }
-        "pause_panel" => {
-            report_panel_result(app, hide_panel_temporarily(app.clone(), app.state::<AppState>()));
-        }
-        "reposition_panel" => {
-            report_panel_result(app, reset_panel_position(app.clone()));
-        }
-        "restart" => restart_app(app.clone()),
-        "quit" => app.exit(0),
-        _ => {}
-    }
-}
-
-#[tauri::command]
-fn restart_app(app: AppHandle) {
-    // Deliver RunEvent::Exit so the single-instance mutex/window is released
-    // before Tauri starts the replacement process.
-    app.request_restart();
-}
-
-fn start_long_runtime_watchdog(app: AppHandle) {
-    thread::spawn(move || {
-        thread::sleep(LONG_RUNTIME_RESTART_AFTER);
-        loop {
-            if should_restart_after_long_runtime(&app) {
-                restart_app(app.clone());
-                return;
-            }
-            thread::sleep(LONG_RUNTIME_RESTART_RETRY);
-        }
-    });
-}
-
-fn should_restart_after_long_runtime(app: &AppHandle) -> bool {
-    let is_expanded = app
-        .try_state::<AppState>()
-        .and_then(|state| state.panel.lock().ok().map(|panel| panel.expanded))
-        .unwrap_or(false);
-    if is_expanded {
-        return false;
-    }
-
-    #[cfg(windows)]
-    if let Ok(pointer) = get_panel_pointer_state(app) {
-        if pointer.in_window || pointer.left_down || pointer.right_down {
-            return false;
-        }
-    }
-
-    true
-}
-
-#[cfg(windows)]
-fn normalized_windows_path(path: &std::path::Path) -> Option<String> {
-    let text = path.to_str()?.to_string();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        Some(format!(r"\\{}", rest))
-    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
-        Some(rest.to_string())
-    } else {
-        Some(text)
-    }
-}
-
-#[cfg(windows)]
-fn autostart_enabled(app: &AppHandle) -> Result<bool, Box<dyn std::error::Error>> {
-    let exe_path = current_exe_for_shell()?;
-    Ok(autostart::read(AUTOSTART_REG_KEY, &autostart_value_name(app))?
-        .is_some_and(|value| autostart::matches_executable(&value, &exe_path)))
-}
-
-#[cfg(not(windows))]
-fn autostart_enabled(_app: &AppHandle) -> Result<bool, Box<dyn std::error::Error>> {
-    Ok(false)
-}
-
-#[cfg(windows)]
-fn set_autostart_enabled_native(app: &AppHandle, enabled: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let value = enabled.then(|| current_exe_for_shell().map(|path| format!("\"{path}\""))).transpose()?;
-    autostart::write(AUTOSTART_REG_KEY, &autostart_value_name(app), value.as_deref())
-}
-
-#[cfg(windows)]
-fn autostart_value_name(app: &AppHandle) -> String {
-    if app.config().identifier == "local.adhd-deadline-panel" { AUTOSTART_REG_VALUE.into() }
-    else { format!("{} ({})", AUTOSTART_REG_VALUE, app.config().identifier) }
-}
-
-#[cfg(not(windows))]
-fn set_autostart_enabled_native(_app: &AppHandle, _enabled: bool) -> Result<(), Box<dyn std::error::Error>> {
-    Ok(())
-}
-
-#[cfg(windows)]
-fn current_exe_for_shell() -> Result<String, Box<dyn std::error::Error>> {
-    normalized_windows_path(&std::env::current_exe()?)
-        .ok_or_else(|| "current executable path is not valid UTF-8".into())
-}
-
-fn native_menu_labels(app: &AppHandle) -> NativeMenuLabels {
-    let language = resolved_native_language(app);
-
-    match language.as_str() {
-        "ja" => NativeMenuLabels {
-            show_panel: "パネルを表示",
-            pause_panel: "一時的に隠す",
-            hide_15: "15分隠す",
-            hide_30: "30分隠す",
-            hide_60: "60分隠す",
-            reposition: "右下に戻す",
-            quit: "終了",
-        },
-        "en" => NativeMenuLabels {
-            show_panel: "Show panel",
-            pause_panel: "Hide temporarily",
-            hide_15: "Hide 15 min",
-            hide_30: "Hide 30 min",
-            hide_60: "Hide 60 min",
-            reposition: "Reset to lower-right",
-            quit: "Quit",
-        },
-        _ => NativeMenuLabels {
-            show_panel: "显示面板",
-            pause_panel: "暂时隐藏",
-            hide_15: "隐藏 15 分钟",
-            hide_30: "隐藏 30 分钟",
-            hide_60: "隐藏 60 分钟",
-            reposition: "重新贴到右下角",
-            quit: "退出",
-        },
-    }
-}
-
-fn native_restart_label(app: &AppHandle) -> &'static str {
-    let language = resolved_native_language(app);
-
-    match language.as_str() {
-        "ja" => "再起動",
-        "en" => "Restart",
-        _ => "重启",
-    }
-}
-
-fn resolved_native_language(app: &AppHandle) -> String {
-    let language = app
-        .try_state::<AppState>()
-        .and_then(|state| {
-            state
-                .db
-                .lock()
-                .ok()
-                .and_then(|db| get_app_setting_value(&db, "app_language").ok().flatten())
-        })
-        .unwrap_or_else(|| "system".to_string());
-
-    match language.as_str() {
-        "zh" | "ja" | "en" => language,
-        _ => system_native_language().to_string(),
-    }
-}
-
-#[cfg(windows)]
-fn system_native_language() -> &'static str {
-    let lang_id = unsafe { GetUserDefaultUILanguage() };
-    let primary_language = lang_id & 0x03ff;
-    match primary_language {
-        0x04 => "zh",
-        0x11 => "ja",
-        _ => "en",
-    }
-}
-
-#[cfg(not(windows))]
-fn system_native_language() -> &'static str {
-    let locale = std::env::var("LC_ALL")
-        .or_else(|_| std::env::var("LC_MESSAGES"))
-        .or_else(|_| std::env::var("LANG"))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if locale.starts_with("zh") {
-        "zh"
-    } else if locale.starts_with("ja") {
-        "ja"
-    } else {
-        "en"
-    }
 }
 
 fn set_window_bounds_bottom_right(

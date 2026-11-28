@@ -6,11 +6,11 @@ use std::time::Duration;
 use rusqlite::{params, Connection};
 use tauri::{AppHandle, Manager};
 
-use crate::refresh_tray_menu;
-use crate::resolved_native_language;
 use crate::update_fullscreen_auto_hide;
 use crate::db::{backup_database_file, get_app_setting_value, set_app_setting_value};
 use crate::state::{broadcast_revision, AppState};
+use crate::system::resolved_native_language;
+use crate::tray::refresh_tray_menu;
 #[cfg(windows)]
 use crate::material;
 
