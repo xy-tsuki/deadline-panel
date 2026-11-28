@@ -6,9 +6,15 @@ Deadline Panel is an ADHD-friendly, always-on desktop deadline board for Windows
 
 It is a low-distraction, always-visible environmental cue: a small information strip stays in the lower-right corner of your screen and reminds you what you are doing now, what the nearest deadline is, and how much time is left.
 
-![Left: the collapsed strip at the bottom-right of the desktop; right: the panel expanded above the strip on hover](docs/preview/preview.png)
+**macOS** (native Liquid Glass: refracts and reflects what is behind it)
 
-<sub>Illustration: the wallpaper, taskbar and background window are mock-ups; the strip and panel are the real front-end UI with sample data. On a real machine the translucency comes from the Windows acrylic material; here it is simulated with a frosted-glass effect. Source: [docs/preview/preview.html](docs/preview/preview.html).</sub>
+![macOS: left, the collapsed strip on the desktop; right, the panel expanded above the strip on hover](docs/preview/preview-macos.png)
+
+**Windows** (translucent, no blur)
+
+![Windows: left, the collapsed strip at the bottom-right of the desktop; right, the panel expanded above the strip on hover](docs/preview/preview-windows.png)
+
+<sub>Illustration: the desktop, taskbar / Dock and background window are mock-ups; the strip and panel are the real front-end UI with sample data. Liquid Glass on macOS is rendered natively by the system and cannot be called from a web page, so the image approximates it with SVG displacement and a specular rim; it differs from the real thing. Sources: [docs/preview/preview-macos.html](docs/preview/preview-macos.html) and [docs/preview/preview-windows.html](docs/preview/preview-windows.html).</sub>
 
 | Collapsed strip | Expanded panel |
 | --- | --- |
