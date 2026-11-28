@@ -109,7 +109,7 @@ mod platform {
         Ok(true)
     }
     pub fn refresh(db: &Connection, identifier: &str) -> Result<usize, String> {
-        let value = super::super::get_app_setting_value(db, "scheduled_notification_tasks")
+        let value = crate::db::get_app_setting_value(db, "scheduled_notification_tasks")
             .map_err(|error| error.to_string())?;
         let Some(value) = value else {
             return Ok(0);
@@ -127,7 +127,7 @@ mod platform {
                 kept.push(id);
             }
         }
-        super::super::set_app_setting_value(
+        crate::db::set_app_setting_value(
             db,
             "scheduled_notification_tasks",
             &serde_json::to_string(&kept).map_err(|error| error.to_string())?,
@@ -143,7 +143,7 @@ mod platform {
             .map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
-        let old = super::super::get_app_setting_value(db, "scheduled_notification_tasks")
+        let old = crate::db::get_app_setting_value(db, "scheduled_notification_tasks")
             .map_err(|error| error.to_string())?
             .unwrap_or_else(|| "[]".into());
         let old: Vec<String> = serde_json::from_str(&old).map_err(|error| error.to_string())?;
@@ -151,7 +151,7 @@ mod platform {
             remove(&notifier, &id)?;
         }
         // Keep the selected IDs before scheduling so a partially failed attempt remains cancellable.
-        super::super::set_app_setting_value(
+        crate::db::set_app_setting_value(
             db,
             "scheduled_notification_tasks",
             &serde_json::to_string(&ids).map_err(|error| error.to_string())?,
