@@ -10,11 +10,10 @@ import { TopNSegments } from "./TopNSegments";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { listenForSyncRequests } from "./sync/owner";
 import { listen } from "@tauri-apps/api/event";
-import { type FormEvent, type MouseEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { check, type DownloadEvent } from "@tauri-apps/plugin-updater";
 import { parseCommand } from "./domain/commandParser";
-import { parseQuickAdd } from "./domain/quickAddParser";
-import { formatDue, formatTimeLeft, fromDateTimeLocalValue, toDateTimeLocalValue } from "./domain/date";
+import { formatTimeLeft, fromDateTimeLocalValue, toDateTimeLocalValue } from "./domain/date";
 import { getCurrentTasks, getNearestDeadline } from "./domain/taskSorting";
 import { type DeadlineTask, type NewTaskInput, type TaskPriority, priorityLabel } from "./domain/task";
 import { type FocusLimit, selectFocusTasks, useDeadlineStore } from "./store/deadlineStore";
@@ -63,7 +62,6 @@ import {
   Database,
   EyeOff,
   FolderOpen,
-  History,
   KeyRound,
   Plus,
   RefreshCw,
@@ -80,9 +78,10 @@ import {
   CLOUD_SYNC_EXPAND_MIN_INTERVAL_MS
 } from "./appTiming";
 import { FocusLimitControl } from "./components/FocusLimitControl";
+import { HistoryPanel } from "./components/HistoryPanel";
 import { priorityOptions, scrollPanelToTop, isInteractiveTarget, isTextEditingTarget } from "./components/panelUtils";
+import { TaskComposer } from "./components/TaskComposer";
 import { TaskList } from "./components/TaskList";
-import { TaskRow } from "./components/TaskRow";
 import { normalizeVersion, compareVersions } from "./domain/versionCompare";
 import {
   updaterStatusText,
@@ -625,179 +624,6 @@ function ExpandedPanel({
       <SettingsPanel />
       <ImportPanel /></ToolDisclosure>
     </div>
-  );
-}
-
-function TaskComposer() {
-  const language = useDeadlineStore((state) => state.language);
-  const ui = getStrings(language);
-  const addTask = useDeadlineStore((state) => state.addTask);
-  const [isOpen, setIsOpen] = useToolDisclosure("add");
-  const [quickInput, setQuickInput] = useState("");
-  const [quickPreview, setQuickPreview] = useState<NewTaskInput | null>(null);
-  const [quickMessage, setQuickMessage] = useState<string | null>(null);
-  const [title, setTitle] = useState("");
-  const [notes, setNotes] = useState("");
-  const [dueAt, setDueAt] = useState(() => toDateTimeLocalValue(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString()));
-  const [priority, setPriority] = useState<TaskPriority>("medium");
-  const [isSaving, setIsSaving] = useState(false);
-  const saving = useRef(false);
-
-  function handleQuickParse() {
-    const result = parseQuickAdd(quickInput);
-    if (!result.ok || !result.input) {
-      setQuickPreview(null);
-      setQuickMessage(result.error ? ui.add.quickErrors[result.error] : ui.add.quickError);
-      return;
-    }
-
-    setQuickPreview(result.input);
-    setQuickMessage(ui.add.quickReady);
-  }
-
-  async function handleQuickConfirm() {
-    if (!quickPreview || saving.current) return;
-    saving.current = true; setIsSaving(true);
-    try {
-    if (!await addTask(quickPreview)) return;
-    setQuickInput("");
-    setQuickPreview(null);
-    setQuickMessage(null);
-    setIsOpen(false);
-    scrollPanelToTop();
-    } finally { saving.current = false; setIsSaving(false); }
-  }
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!title.trim() || !dueAt || saving.current) return;
-    saving.current = true; setIsSaving(true);
-    try {
-    const added = await addTask({
-      title,
-      dueAt: fromDateTimeLocalValue(dueAt),
-      priority,
-      notes,
-      source: "manual"
-    });
-    if (!added) return;
-    setTitle("");
-    setNotes("");
-    setPriority("medium");
-    setIsOpen(false);
-    scrollPanelToTop();
-    } finally { saving.current = false; setIsSaving(false); }
-  }
-
-  return (
-    <section className="panel-section">
-      <button type="button" className="add-toggle" onClick={() => setIsOpen((value) => !value)}>
-        <Plus aria-hidden="true" />
-        <span>{ui.add.title}</span>
-      </button>
-
-      {isOpen ? (
-        <div className="task-form">
-          <div className="quick-add-row">
-            <input
-              value={quickInput}
-              onChange={(event) => {
-                setQuickInput(event.target.value);
-                setQuickPreview(null);
-                setQuickMessage(null);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  handleQuickParse();
-                }
-              }}
-              placeholder={ui.add.quickPlaceholder}
-            />
-            <button type="button" className="primary-button" onClick={handleQuickParse}>
-              {ui.add.quickParse}
-            </button>
-          </div>
-
-          {quickPreview ? (
-            <div className="quick-preview">
-              <div>
-                <p>{quickPreview.title}</p>
-                <span>
-                  {formatDue(quickPreview.dueAt, language)} · {priorityLabel[quickPreview.priority]}
-                </span>
-                {quickPreview.notes ? <p className="quick-preview-notes">{quickPreview.notes}</p> : null}
-              </div>
-              <button type="button" className="primary-button" disabled={isSaving} onClick={() => void handleQuickConfirm()}>
-                {ui.add.quickConfirm}
-              </button>
-            </div>
-          ) : null}
-          {quickMessage ? <p className="setting-message">{quickMessage}</p> : null}
-
-          <p className="section-label">{ui.add.manual}</p>
-          <form className="task-form task-form--nested" onSubmit={(event) => void handleSubmit(event)}>
-          <label>
-            <span>{ui.task.title}</span>
-            <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder={ui.task.example} />
-          </label>
-          <label>
-            <span>{ui.task.dueLabel}</span>
-            <input type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} />
-          </label>
-          <label>
-            <span>{ui.task.priority}</span>
-            <select value={priority} onChange={(event) => setPriority(event.target.value as TaskPriority)}>
-              {priorityOptions.map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label><span>{ui.import.notes}</span><input value={notes} onChange={event => setNotes(event.target.value)}/></label>
-          <button type="submit" className="primary-button" disabled={isSaving}>
-            {ui.common.save}
-          </button>
-          </form>
-        </div>
-      ) : null}
-    </section>
-  );
-}
-
-function HistoryPanel() {
-  const language = useDeadlineStore((state) => state.language);
-  const ui = getStrings(language);
-  const tasks = useDeadlineStore((state) => state.tasks);
-  const restoreTask = useDeadlineStore((state) => state.restoreTask);
-  const deleteTask = useDeadlineStore((state) => state.deleteTask);
-  const [isOpen, setIsOpen] = useToolDisclosure("history");
-  const completedTasks = useMemo(
-    () =>
-      [...tasks]
-        .filter((task) => task.status === "completed")
-        .sort((a, b) => new Date(b.completedAt ?? b.updatedAt).getTime() - new Date(a.completedAt ?? a.updatedAt).getTime()),
-    [tasks]
-  );
-
-  return (
-    <section className="panel-section">
-      <button type="button" className="add-toggle" onClick={() => setIsOpen((value) => !value)}>
-        <History aria-hidden="true" />
-        <span>{ui.history.title}</span>
-        <span className="count-badge">{completedTasks.length}</span>
-      </button>
-      {isOpen ? (
-        <div className="history-list">
-          {completedTasks.length === 0 ? (
-            <p className="empty-text">{ui.history.empty}</p>
-          ) : (
-            <ol className="task-list">{completedTasks.map(task => <TaskRow key={task.id} task={task}/>)}</ol>
-          )}
-        </div>
-      ) : null}
-    </section>
   );
 }
 
