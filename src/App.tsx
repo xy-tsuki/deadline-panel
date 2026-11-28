@@ -1,16 +1,12 @@
 import { SettingsChrome, SettingsContent } from "./SettingsChrome";
 import { installMotionTokens } from "./motion";
-import { useMinuteClock } from "./useMinuteClock";
 import { hasPendingPanelInteraction } from "./panelInteraction";
-import { ToolDisclosure } from "./ToolDisclosure";
 import { listenForSyncRequests } from "./sync/owner";
 import { listen } from "@tauri-apps/api/event";
 import { type MouseEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
-import { formatTimeLeft } from "./domain/date";
 import { getCurrentTasks, getNearestDeadline } from "./domain/taskSorting";
-import { type DeadlineTask, priorityLabel } from "./domain/task";
-import { type FocusLimit, selectFocusTasks, useDeadlineStore } from "./store/deadlineStore";
-import { getStrings, setNativeSystemLanguage } from "./i18n";
+import { selectFocusTasks, useDeadlineStore } from "./store/deadlineStore";
+import { setNativeSystemLanguage } from "./i18n";
 import { loadSupabaseSyncSettings } from "./sync/supabaseSync";
 import {
   getSystemLanguage,
@@ -25,7 +21,6 @@ import {
   type PanelVisibility,
   setPanelExpanded as setNativePanelExpanded
 } from "./runtime/tauri";
-import { ChevronUp, Clock3, EyeOff } from "lucide-react";
 import {
   COLLAPSE_DELAY_MS,
   COLLAPSED_HOVER_DWELL_MS,
@@ -33,14 +28,10 @@ import {
   CLOUD_SYNC_INTERVAL_MS,
   CLOUD_SYNC_EXPAND_MIN_INTERVAL_MS
 } from "./appTiming";
-import { CloudSyncPanel } from "./components/CloudSyncPanel";
-import { FocusLimitControl } from "./components/FocusLimitControl";
-import { HistoryPanel } from "./components/HistoryPanel";
-import { ImportPanel } from "./components/ImportPanel";
+import { CollapsedStrip } from "./components/CollapsedStrip";
+import { ExpandedPanel } from "./components/ExpandedPanel";
 import { isInteractiveTarget, isTextEditingTarget } from "./components/panelUtils";
 import { SettingsPanel } from "./components/SettingsPanel";
-import { TaskComposer } from "./components/TaskComposer";
-import { TaskList } from "./components/TaskList";
 
 export function App() {
   const [isExpanded, setIsExpanded] = useState(false);
@@ -461,108 +452,5 @@ export function App() {
         />
       </section>
     </main>
-  );
-}
-
-function CollapsedStrip({
-  currentTasks,
-  total,
-  nearest,
-  isLoading,
-  onStartDrag
-}: {
-  currentTasks: DeadlineTask[];
-  total: number;
-  nearest?: DeadlineTask;
-  isLoading: boolean;
-  onStartDrag: (event: PointerEvent<HTMLElement>) => void;
-}) {
-  const now = useMinuteClock();
-  const language = useDeadlineStore((state) => state.language);
-  const ui = getStrings(language);
-  const summary = isLoading
-    ? ui.panel.restoring
-    : currentTasks.length > 0
-      ? `${ui.panel.currentPrefix} | ${currentTasks.map((task) => task.title).join(" + ")}（${formatTimeLeft(currentTasks[0].dueAt, new Date(now), language)}）`
-      : nearest
-        ? `Top ${total} | ${nearest.title}（${formatTimeLeft(nearest.dueAt, new Date(now), language)}）`
-        : ui.panel.emptyCollapsed;
-
-  return (
-    <div className="collapsed-strip" onPointerDown={onStartDrag}>
-      <Clock3 aria-hidden="true" />
-      <span>{summary}</span>
-      <ChevronUp aria-hidden="true" />
-    </div>
-  );
-}
-
-function ExpandedPanel({
-  currentTasks,
-  focusTasks,
-  focusLimit,
-  error,
-  message,
-  onHideTemporarily
-}: {
-  currentTasks: DeadlineTask[];
-  focusTasks: DeadlineTask[];
-  focusLimit: FocusLimit;
-  error: string | null;
-  message: string | null;
-  onHideTemporarily: () => void;
-}) {
-  const now = useMinuteClock();
-  const language = useDeadlineStore((state) => state.language);
-  const ui = getStrings(language);
-  const firstReminder = currentTasks[0] ?? focusTasks[0];
-
-  return (
-    <div className="expanded-panel">
-      {error ? <div className="notice notice--error">{error}</div> : null}
-      {message ? <div className="notice">{message}</div> : null}
-
-      <section className="panel-section panel-section--focus">
-        <div className="focus-topline">
-          <p className="section-label">{currentTasks.length > 0 ? ui.panel.inProgress : ui.panel.nearestDeadline}</p>
-          <button type="button" className="icon-button icon-button--quiet" title={ui.panel.hideTemporarily} onClick={onHideTemporarily}>
-            <EyeOff aria-hidden="true" />
-          </button>
-        </div>
-        {firstReminder ? (
-          <>
-            <h1>{firstReminder.title}</h1>
-            <div className="focus-meta">
-              <span>{currentTasks.length > 0 ? ui.panel.currentTask : ui.panel.nearestDeadline}</span>
-              <span>{formatTimeLeft(firstReminder.dueAt, new Date(now), language)}</span>
-              <span className={`priority-pill priority-pill--${firstReminder.priority}`}>{priorityLabel[firstReminder.priority]}</span>
-            </div>
-            {currentTasks.length > 1 ? (
-              <div className="current-stack">
-                {currentTasks.slice(1).map((task) => (
-                  <span key={task.id}>{task.title}</span>
-                ))}
-              </div>
-            ) : null}
-          </>
-        ) : (
-          <p className="empty-text">{ui.panel.noUrgentDeadline}</p>
-        )}
-      </section>
-
-      <section className="panel-section">
-        <div className="section-heading">
-          <p className="section-label">{ui.panel.recentDeadline}</p>
-          <FocusLimitControl selected={focusLimit} />
-        </div>
-        <TaskList tasks={focusTasks} />
-      </section>
-
-      <ToolDisclosure><TaskComposer />
-      <HistoryPanel />
-      <CloudSyncPanel />
-      <SettingsPanel />
-      <ImportPanel /></ToolDisclosure>
-    </div>
   );
 }
