@@ -12,6 +12,49 @@ import { listenForSyncRequests } from "./sync/owner";
 import { listen } from "@tauri-apps/api/event";
 import { type FormEvent, type MouseEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { check, type DownloadEvent } from "@tauri-apps/plugin-updater";
+import { parseCommand } from "./domain/commandParser";
+import { parseQuickAdd } from "./domain/quickAddParser";
+import { formatDue, formatTimeLeft, fromDateTimeLocalValue, toDateTimeLocalValue } from "./domain/date";
+import { getCurrentTasks, getNearestDeadline } from "./domain/taskSorting";
+import { type DeadlineTask, type NewTaskInput, type TaskPriority, priorityLabel } from "./domain/task";
+import { type FocusLimit, selectFocusTasks, useDeadlineStore } from "./store/deadlineStore";
+import {
+  getImportPrompt,
+  getStrings,
+  languageName,
+  languageOptions,
+  resolveLanguage,
+  setNativeSystemLanguage
+} from "./i18n";
+import {
+  generateSyncCode,
+  hasDefaultSupabaseConfig,
+  loadSupabaseSyncSettings,
+  saveSupabaseSyncSettings
+} from "./sync/supabaseSync";
+import { APP_VERSION } from "./version";
+import {
+  getAutostartEnabled,
+  getSystemLanguage,
+  setWindowMaterial,
+  backupDatabase,
+  getPanelPointerState,
+  getPanelExpandDirection,
+  hidePanelTemporarily,
+  hidePanelForMinutes,
+  getPanelVisibility,
+  isTauriRuntime,
+  openDataDir,
+  openSettingsWindow,
+  resetPanelPosition,
+  setAutostartEnabled,
+  restartApp,
+  showPanelContextMenu,
+  showPanel,
+  startPanelDrag,
+  type PanelVisibility,
+  setPanelExpanded as setNativePanelExpanded
+} from "./runtime/tauri";
 import {
   Check,
   CalendarClock,
@@ -30,84 +73,25 @@ import {
   RotateCcw,
   Settings,
   Star,
-  Trash2,
+  Trash2
 } from "lucide-react";
-import { parseCommand } from "./domain/commandParser";
-import { parseQuickAdd } from "./domain/quickAddParser";
-import { formatDue, formatTimeLeft, fromDateTimeLocalValue, toDateTimeLocalValue } from "./domain/date";
-import { getCurrentTasks, getNearestDeadline, sortDeadlineTasks } from "./domain/taskSorting";
-import { DeadlineTask, NewTaskInput, TaskPriority, priorityLabel } from "./domain/task";
-import { FocusLimit, selectFocusTasks, useDeadlineStore } from "./store/deadlineStore";
-import { getImportPrompt, getStrings, languageName, languageOptions, resolveLanguage, setNativeSystemLanguage } from "./i18n";
 import {
-  getAutostartEnabled,
-  getSystemLanguage,
-  setWindowMaterial,
-  backupDatabase,
-  getPanelPointerState,
-  getPanelExpandDirection,
-  hidePanelTemporarily,
-  hidePanelForMinutes,
-  getPanelVisibility,
-  type PanelVisibility,
-  isTauriRuntime,
-  openDataDir,
-  openSettingsWindow,
-  resetPanelPosition,
-  setAutostartEnabled,
-  restartApp,
-  setPanelExpanded as setNativePanelExpanded,
-  showPanelContextMenu,
-  showPanel,
-  startPanelDrag
-} from "./runtime/tauri";
+  COLLAPSE_DELAY_MS,
+  COLLAPSED_HOVER_DWELL_MS,
+  CLOUD_SYNC_START_DELAY_MS,
+  CLOUD_SYNC_INTERVAL_MS,
+  CLOUD_SYNC_EXPAND_MIN_INTERVAL_MS
+} from "./appTiming";
+import { priorityOptions, scrollPanelToTop, isInteractiveTarget, isTextEditingTarget } from "./components/panelUtils";
+import { addDays, getDueTone } from "./domain/dueDate";
+import { normalizeVersion, compareVersions } from "./domain/versionCompare";
 import {
-  generateSyncCode,
-  hasDefaultSupabaseConfig,
-  loadSupabaseSyncSettings,
-  saveSupabaseSyncSettings
-} from "./sync/supabaseSync";
-import { APP_VERSION } from "./version";
-
-const priorityOptions: TaskPriority[] = ["urgent", "high", "medium", "low"];
-const COLLAPSE_DELAY_MS = 220;
-const COLLAPSE_ANIMATION_MS = 210;
-const COLLAPSED_HOVER_DWELL_MS = 180;
-const RELEASES_API_URL = "https://api.github.com/repos/xy-tsuki/deadline-panel/releases/latest";
-const CLOUD_SYNC_START_DELAY_MS = 10_000;
-const CLOUD_SYNC_INTERVAL_MS = 5 * 60 * 1000;
-const CLOUD_SYNC_EXPAND_MIN_INTERVAL_MS = 60_000;
-const UPDATE_DOWNLOAD_TIMEOUT_MS = 180_000;
-
-const updaterStatusText = {
-  zh: {
-    available: "发现新版本 {version}，正在准备下载",
-    confirmInstall: "发现新版本 {version}。是否现在下载并安装？",
-    cancelled: "已取消更新",
-    downloading: "正在下载更新...",
-    downloadingProgress: "正在下载更新 {progress}%",
-    installing: "正在安装更新...",
-    restarting: "更新已安装，正在重启..."
-  },
-  ja: {
-    available: "新しいバージョン {version} を見つけました。ダウンロードを準備しています",
-    confirmInstall: "新しいバージョン {version} があります。今すぐダウンロードしてインストールしますか？",
-    cancelled: "更新をキャンセルしました",
-    downloading: "更新をダウンロードしています...",
-    downloadingProgress: "更新をダウンロードしています {progress}%",
-    installing: "更新をインストールしています...",
-    restarting: "更新をインストールしました。再起動しています..."
-  },
-  en: {
-    available: "Version {version} is available. Preparing download",
-    confirmInstall: "Version {version} is available. Download and install it now?",
-    cancelled: "Update cancelled",
-    downloading: "Downloading update...",
-    downloadingProgress: "Downloading update {progress}%",
-    installing: "Installing update...",
-    restarting: "Update installed. Restarting..."
-  }
-} as const;
+  updaterStatusText,
+  RELEASES_API_URL,
+  UPDATE_DOWNLOAD_TIMEOUT_MS,
+  type LatestReleaseResponse,
+  formatTemplate
+} from "./updater";
 
 interface ImportPreviewRow {
   id: string;
@@ -118,11 +102,6 @@ interface ImportPreviewRow {
   dueAt: string;
   priority: TaskPriority;
   notes: string;
-}
-
-interface LatestReleaseResponse {
-  tag_name?: string;
-  html_url?: string;
 }
 
 export function App() {
@@ -906,11 +885,6 @@ function TaskRow({ task, index }: { task: DeadlineTask; index?: number }) {
       </div>
     </li>
   );
-}
-
-function scrollPanelToTop() {
-  const panel = document.querySelector(".expanded-panel, .settings-window");
-  panel?.scrollTo({ top: 0, behavior: document.documentElement.dataset.lowPower === "true" ? "auto" : "smooth" });
 }
 
 function TaskComposer() {
@@ -1794,57 +1768,4 @@ function emptyPreviewRow(lineNumber: number, error: string): ImportPreviewRow {
     priority: "medium",
     notes: ""
   };
-}
-
-function addDays(isoDate: string, days: number): string {
-  const date = new Date(isoDate);
-  const base = Number.isNaN(date.getTime()) ? new Date() : date;
-  return new Date(base.getTime() + days * 24 * 60 * 60 * 1000).toISOString();
-}
-
-function getDueTone(isoDate: string): "overdue" | "today" | "soon" | "normal" {
-  const due = new Date(isoDate).getTime();
-  if (Number.isNaN(due)) return "normal";
-
-  const diff = due - Date.now();
-  const oneDay = 24 * 60 * 60 * 1000;
-  if (diff < 0) return "overdue";
-  if (diff <= oneDay) return "today";
-  if (diff <= oneDay * 3) return "soon";
-  return "normal";
-}
-
-function normalizeVersion(version: string): string {
-  return version.trim().replace(/^v/i, "");
-}
-
-function compareVersions(left: string, right: string): number {
-  const leftParts = normalizeVersion(left).split(".").map((part) => Number.parseInt(part, 10) || 0);
-  const rightParts = normalizeVersion(right).split(".").map((part) => Number.parseInt(part, 10) || 0);
-  const length = Math.max(leftParts.length, rightParts.length);
-
-  for (let index = 0; index < length; index += 1) {
-    const diff = (leftParts[index] ?? 0) - (rightParts[index] ?? 0);
-    if (diff !== 0) return diff;
-  }
-
-  return 0;
-}
-
-function formatTemplate(template: string, values: Record<string, string>): string {
-  return Object.entries(values).reduce((result, [key, value]) => result.split(`{${key}}`).join(value), template);
-}
-
-function nextAnimationFrame(): Promise<void> {
-  return new Promise((resolve) => {
-    window.requestAnimationFrame(() => resolve());
-  });
-}
-
-function isInteractiveTarget(target: EventTarget): boolean {
-  return target instanceof Element && Boolean(target.closest("button,input,select,textarea,a"));
-}
-
-function isTextEditingTarget(target: EventTarget): boolean {
-  return target instanceof Element && Boolean(target.closest("input,select,textarea"));
 }
