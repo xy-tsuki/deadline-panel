@@ -6,10 +6,9 @@ mod autostart;
 mod material;
 mod state;
 mod db;
+mod commands;
 
-use std::fs;
 use std::thread;
-use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -20,7 +19,6 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size};
 use tauri::image::Image;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri_plugin_dialog::DialogExt;
 #[cfg(windows)]
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 #[cfg(windows)]
@@ -43,65 +41,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::db::{
-    backup_database_file, configure_database, database_path, get_app_setting_value,
-    initialize_database, patch_existing_task, persist_delete, persist_tasks, query_tasks,
-    set_app_setting_value, write_task, DeadlineTask,
+    configure_database, database_path, get_app_setting_value, initialize_database,
+    set_app_setting_value,
 };
 use crate::panel_state::{PanelState, PanelVisibility};
-use crate::state::{broadcast_revision, AppState};
+use crate::state::AppState;
 
 const PANEL_WIDTH: f64 = 372.0;
 static SETTINGS_WINDOW_CREATION: Mutex<()> = Mutex::new(());
 
-/// Reports the current no-blur renderer and native material request count.
-#[tauri::command]
-fn get_material_diagnostics()->serde_json::Value {
-    #[cfg(windows)] {material::diagnostics()}
-    #[cfg(not(windows))] {serde_json::json!({})}
-}
-
-#[tauri::command]
-async fn set_window_material(window: tauri::WebviewWindow, dark: bool, low_power: Option<bool>) -> Result<String, String> {
-    #[cfg(windows)]
-    {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let target = window.clone();
-        window.run_on_main_thread(move || {
-            // Keep native title bars and system controls in the selected theme.
-            let result = target.set_theme(Some(if dark { tauri::Theme::Dark } else { tauri::Theme::Light }))
-                .map_err(|error|error.to_string())
-                .and_then(|_| material::apply(&target,dark,low_power.unwrap_or(false)));
-            let _ = tx.send(result);
-        }).map_err(|error| error.to_string())?;
-        let mode = rx.recv_timeout(Duration::from_secs(5)).map_err(|error| error.to_string())??;
-        Ok(mode.into())
-    }
-    #[cfg(not(windows))]
-    { let _ = (window, dark); Ok("compatibility".into()) }
-}
-
-#[tauri::command]
-async fn export_tasks_json(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<Option<String>, String> {
-    // Take a snapshot, then release the DB lock before the user opens a dialog.
-    let payload = {
-        let db = state.db.lock().map_err(|error| error.to_string())?;
-        let tasks = query_tasks(&db).map_err(|error| error.to_string())?;
-        let exported_at: String = db.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", [], |row| row.get(0)).map_err(|error| error.to_string())?;
-        serde_json::to_string_pretty(&serde_json::json!({ "version": 1, "exportedAt": exported_at, "tasks": tasks })).map_err(|error| error.to_string())?
-    };
-    let Some(file) = app.dialog().file().add_filter("JSON", &["json"]).set_file_name("deadline-panel.json").blocking_save_file() else { return Ok(None); };
-    let path = file.into_path().map_err(|error| error.to_string())?;
-    fs::write(&path, payload).map_err(|error| error.to_string())?;
-    Ok(Some(path.to_string_lossy().into_owned()))
-}
-
-#[tauri::command]
-async fn read_import_json(app: AppHandle) -> Result<Option<String>, String> {
-    let Some(file) = app.dialog().file().add_filter("JSON", &["json"]).blocking_pick_file() else { return Ok(None); };
-    let path = file.into_path().map_err(|error| error.to_string())?;
-    if fs::metadata(&path).map_err(|error| error.to_string())?.len() > 8 * 1024 * 1024 { return Err("JSON exceeds the 8 MiB import limit".into()); }
-    fs::read_to_string(path).map(Some).map_err(|error| error.to_string())
-}
 const PANEL_EXPANDED_HEIGHT: f64 = 600.0;
 const PANEL_MIN_HEIGHT: f64 = 180.0;
 const PANEL_COLLAPSED_HEIGHT: f64 = 44.0;
@@ -145,285 +93,6 @@ struct PanelPointerState {
 struct PanelExpandResult {
     direction: &'static str,
     expanded: bool,
-}
-
-#[tauri::command]
-fn pending_deletes(
-    namespace: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<String>, String> {
-    let db = state.db.lock().map_err(|error| error.to_string())?;
-    let mut stmt = db
-        .prepare("SELECT task_id FROM pending_deletes WHERE namespace = ?1")
-        .map_err(|error| error.to_string())?;
-    let rows = stmt
-        .query_map(params![namespace], |row| row.get(0))
-        .map_err(|error| error.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-fn acknowledge_delete(
-    namespace: String,
-    id: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    let db = state.db.lock().map_err(|error| error.to_string())?;
-    db.execute(
-        "DELETE FROM pending_deletes WHERE namespace = ?1 AND task_id = ?2",
-        params![namespace, id],
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(())
-}
-
-#[tauri::command]
-fn state_revision(state: tauri::State<'_, AppState>) -> Result<u64, String> {
-    let _db = state.db.lock().map_err(|error| error.to_string())?;
-    Ok(state.revision.load(Ordering::SeqCst))
-}
-
-#[tauri::command]
-fn list_tasks(state: tauri::State<'_, AppState>) -> Result<Vec<DeadlineTask>, String> {
-    let db = state.db.lock().map_err(|error| error.to_string())?;
-    query_tasks(&db)
-}
-
-#[tauri::command]
-fn load_snapshot(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let db = state.db.lock().map_err(|error| error.to_string())?;
-    Ok(serde_json::json!({
-        "tasks": query_tasks(&db)?,
-        "focusLimit": get_app_setting_value(&db, "focus_limit").map_err(|error| error.to_string())?,
-        "language": get_app_setting_value(&db, "app_language").map_err(|error| error.to_string())?,
-        "appearance": get_app_setting_value(&db, "appearance_preferences").map_err(|error| error.to_string())?,
-        "revision": state.revision.load(Ordering::SeqCst)
-    }))
-}
-
-#[tauri::command]
-fn get_app_settings(keys: Vec<String>, state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let db = state.db.lock().map_err(|error| error.to_string())?;
-    let mut values = serde_json::Map::new();
-    for key in keys { values.insert(key.clone(), serde_json::json!(get_app_setting_value(&db, &key).map_err(|error| error.to_string())?)); }
-    Ok(values.into())
-}
-
-#[tauri::command]
-fn set_app_settings(values: std::collections::HashMap<String, String>, app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    // This batch is for sync configuration; unrelated preference side effects
-    // remain on their dedicated commands.
-    if values.keys().any(|key| !matches!(key.as_str(), "sync_supabase_url" | "sync_supabase_anon_key" | "sync_code")) { return Err("Unsupported batch setting".into()); }
-    let mut db = state.db.lock().map_err(|error| error.to_string())?;
-    let tx = db.transaction().map_err(|error| error.to_string())?;
-    for (key, value) in values { set_app_setting_value(&tx, &key, &value).map_err(|error| error.to_string())?; }
-    tx.commit().map_err(|error| error.to_string())?;
-    broadcast_revision(&app, &state);
-    Ok(())
-}
-
-#[tauri::command]
-fn save_tasks(
-    tasks: Vec<DeadlineTask>,
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    if tasks.is_empty() {
-        return Ok(());
-    }
-    let mut db = state.db.lock().map_err(|error| error.to_string())?;
-    persist_tasks(&mut db, &tasks).map_err(|error| error.to_string())?;
-    refresh_scheduled_notifications(&app, &db);
-    broadcast_revision(&app, &state);
-    Ok(())
-}
-
-#[tauri::command]
-fn patch_task(
-    id: String,
-    fields: serde_json::Value,
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<DeadlineTask, String> {
-    let db = state.db.lock().map_err(|error| error.to_string())?;
-    let task = patch_existing_task(&db, &id, fields)?;
-    refresh_scheduled_notifications(&app, &db);
-    broadcast_revision(&app, &state);
-    Ok(task)
-}
-
-#[tauri::command]
-fn save_task(
-    task: DeadlineTask,
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<DeadlineTask, String> {
-    let db = state.db.lock().map_err(|error| error.to_string())?;
-    write_task(&db, &task).map_err(|error| error.to_string())?;
-    refresh_scheduled_notifications(&app, &db);
-    broadcast_revision(&app, &state);
-    Ok(task)
-}
-
-#[tauri::command]
-fn delete_task(
-    id: String,
-    namespace: Option<String>,
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    let mut db = state.db.lock().map_err(|error| error.to_string())?;
-    persist_delete(&mut db, &id, namespace.as_deref()).map_err(|error| error.to_string())?;
-    refresh_scheduled_notifications(&app, &db);
-    broadcast_revision(&app, &state);
-    Ok(())
-}
-
-#[tauri::command]
-fn replace_tasks(
-    tasks: Vec<DeadlineTask>,
-    expected_revision: Option<u64>,
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    let mut db = state.db.lock().map_err(|error| error.to_string())?;
-    if expected_revision.is_some_and(|revision| revision != state.revision.load(Ordering::SeqCst)) {
-        return Err("revision_conflict".into());
-    }
-    let tx = db.transaction().map_err(|error| error.to_string())?;
-    tx.execute("DELETE FROM tasks", [])
-        .map_err(|error| error.to_string())?;
-
-    for task in tasks {
-        tx.execute(
-            "INSERT INTO tasks (
-                id, title, due_at, priority, status, notes, source, is_current, created_at, updated_at, completed_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                task.id,
-                task.title,
-                task.due_at,
-                task.priority,
-                task.status,
-                task.notes,
-                task.source,
-                if task.is_current { 1 } else { 0 },
-                task.created_at,
-                task.updated_at,
-                task.completed_at
-            ],
-        )
-        .map_err(|error| error.to_string())?;
-    }
-
-    tx.commit().map_err(|error| error.to_string())?;
-    refresh_scheduled_notifications(&app, &db);
-    broadcast_revision(&app, &state);
-    Ok(())
-}
-
-#[tauri::command]
-fn get_app_setting(
-    key: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<Option<String>, String> {
-    let db = state.db.lock().map_err(|error| error.to_string())?;
-    let value = db
-        .query_row(
-            "SELECT value FROM app_settings WHERE key = ?1",
-            params![key],
-            |row| row.get(0),
-        )
-        .ok();
-    Ok(value)
-}
-
-fn merge_appearance_preferences(
-    db: &Connection,
-    changes: serde_json::Value,
-) -> Result<String, String> {
-    let stored =
-        get_app_setting_value(db, "appearance_preferences").map_err(|error| error.to_string())?;
-    let mut current = stored
-        .and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
-        .filter(|value| value.is_object())
-        .unwrap_or_else(|| serde_json::json!({}));
-    for (key, value) in changes.as_object().ok_or("invalid preferences")? {
-        match key.as_str() {
-            "theme" if matches!(value.as_str(), Some("system" | "light" | "dark")) => {}
-            "lowPowerMode" | "fullscreenAutoHide" if value.is_boolean() => {}
-            _ => return Err("invalid appearance preference".into()),
-        }
-        current[key] = value.clone();
-    }
-    let value = current.to_string();
-    set_app_setting_value(db, "appearance_preferences", &value)
-        .map_err(|error| error.to_string())?;
-    Ok(value)
-}
-
-#[tauri::command]
-fn set_appearance_preferences(
-    changes: serde_json::Value,
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<String, String> {
-    let value = {
-        let db = state.db.lock().map_err(|error| error.to_string())?;
-        merge_appearance_preferences(&db, changes)?
-    };
-    update_fullscreen_auto_hide(&app, &state, &value)?;
-    broadcast_revision(&app, &state);
-    Ok(value)
-}
-
-#[tauri::command]
-fn set_app_setting(
-    key: String,
-    value: String,
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    let db = state.db.lock().map_err(|error| error.to_string())?;
-    set_app_setting_value(&db, &key, &value).map_err(|error| error.to_string())?;
-    drop(db);
-
-    if key == "appearance_preferences" {
-        update_fullscreen_auto_hide(&app, &state, &value)?;
-    }
-
-    broadcast_revision(&app, &state);
-    if key == "app_language" {
-        refresh_tray_menu(&app);
-        if let Some(window) = app.get_webview_window("settings") {
-            let title = match resolved_native_language(&app).as_str() {
-                "ja" => "設定とツール",
-                "en" => "Settings and tools",
-                _ => "设置与工具",
-            };
-            let _ = window.set_title(title);
-        }
-    }
-
-    Ok(())
-}
-
-#[tauri::command]
-fn schedule_notifications(
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<usize, String> {
-    let db = state.db.lock().map_err(|error| error.to_string())?;
-    notifications::schedule(&db, &app.config().identifier)
-}
-
-fn refresh_scheduled_notifications(app: &AppHandle, db: &Connection) {
-    if let Err(error) = notifications::refresh(db, &app.config().identifier) {
-        let _ = app.emit("deadline-notification-error", error);
-    } else {
-        let _ = app.emit("deadline-notification-error", "");
-    }
 }
 
 #[tauri::command]
@@ -495,46 +164,6 @@ async fn settings_window_action(window: tauri::WebviewWindow, action: String) ->
         "drag" => window.start_dragging(),
         _ => return Err("Unknown settings window action".into()),
     }.map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-fn data_file_path(state: tauri::State<'_, AppState>) -> Result<String, String> {
-    Ok(state.db_path.to_string_lossy().to_string())
-}
-
-#[tauri::command]
-fn open_data_dir(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    let Some(dir) = state.db_path.parent() else {
-        return Err("data directory not found".into());
-    };
-
-    #[cfg(windows)]
-    {
-        Command::new("explorer.exe")
-            .arg(dir)
-            .spawn()
-            .map_err(|error| error.to_string())?;
-    }
-
-    #[cfg(not(windows))]
-    {
-        let opener = if cfg!(target_os = "macos") {
-            "open"
-        } else {
-            "xdg-open"
-        };
-        Command::new(opener)
-            .arg(dir)
-            .spawn()
-            .map_err(|error| error.to_string())?;
-    }
-
-    Ok(())
-}
-
-#[tauri::command]
-fn backup_database(state: tauri::State<'_, AppState>) -> Result<String, String> {
-    backup_database_file(&state.db_path, "manual").map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -968,35 +597,35 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            get_material_diagnostics,
-            set_window_material,
+            commands::settings::get_material_diagnostics,
+            commands::settings::set_window_material,
             settings_window_action,
-            load_snapshot,
-            get_app_settings,
-            set_app_settings,
-            export_tasks_json,
-            read_import_json,
-            pending_deletes,
-            acknowledge_delete,
-            state_revision,
-            list_tasks,
-            patch_task,
-            save_task,
-            save_tasks,
-            delete_task,
-            replace_tasks,
-            get_app_setting,
-            set_app_setting,
-            set_appearance_preferences,
-            schedule_notifications,
+            commands::tasks::load_snapshot,
+            commands::settings::get_app_settings,
+            commands::settings::set_app_settings,
+            commands::tasks::export_tasks_json,
+            commands::tasks::read_import_json,
+            commands::tasks::pending_deletes,
+            commands::tasks::acknowledge_delete,
+            commands::tasks::state_revision,
+            commands::tasks::list_tasks,
+            commands::tasks::patch_task,
+            commands::tasks::save_task,
+            commands::tasks::save_tasks,
+            commands::tasks::delete_task,
+            commands::tasks::replace_tasks,
+            commands::settings::get_app_setting,
+            commands::settings::set_app_setting,
+            commands::settings::set_appearance_preferences,
+            commands::tasks::schedule_notifications,
             system_language,
             open_settings_window,
             show_panel,
             get_panel_visibility,
             restart_app,
-            data_file_path,
-            open_data_dir,
-            backup_database,
+            commands::settings::data_file_path,
+            commands::settings::open_data_dir,
+            commands::settings::backup_database,
             panel_expand_direction,
             set_panel_expanded,
             hide_panel_temporarily,
@@ -2133,16 +1762,4 @@ mod tests {
         assert!(fullscreen_auto_hide_enabled(r#"{"fullscreenAutoHide":true}"#));
     }
 
-    #[test]
-    fn appearance_changes_preserve_other_preferences() {
-        let db = Connection::open_in_memory().unwrap();
-        initialize_database(&db).unwrap();
-        merge_appearance_preferences(&db, serde_json::json!({"theme":"light"})).unwrap();
-        let value =
-            merge_appearance_preferences(&db, serde_json::json!({"lowPowerMode":true})).unwrap();
-        let current: serde_json::Value = serde_json::from_str(&value).unwrap();
-        assert_eq!(current["theme"], "light");
-        assert_eq!(current["lowPowerMode"], true);
-        assert!(merge_appearance_preferences(&db, serde_json::json!({"theme":"invalid"})).is_err());
-    }
 }
