@@ -12,7 +12,14 @@ ADHD 友好的桌面常驻 Deadline 看板：屏幕右下角常驻一条小信�
 
 ## 目录结构
 - `src/main.tsx`：前端入口
-- `src/App.tsx`：几乎所有 UI。按 URL 参数 `?window=` 渲染三种窗口：折叠信息条（默认，Tauri 窗口 `main`）、展开面板（`panel`）、设置（`settings`）
+- `src/App.tsx`：窗口路由和顶层 effect（主题 / 材质、事件监听、悬停展开收起、后台云同步）。按 URL 参数 `?window=` 渲染三种窗口：折叠信息条（默认，Tauri 窗口 `main`）、展开面板（`panel`）、设置（`settings`）
+- `src/components/`：从 App 拆出的界面组件
+  - `CollapsedStrip` 折叠条；`ExpandedPanel` 展开面板主体；`FocusLimitControl` Top N 切换
+  - `TaskList` / `TaskRow` 任务列表和单行（行内编辑、延期、优先级）；`TaskComposer` 添加任务；`HistoryPanel` 已完成记录
+  - `CloudSyncPanel` 云同步设置；`SettingsPanel` 设置（含检查更新）；`AutostartSetting` 旧的开机启动开关（目前没被引用）；`ImportPanel` 命令批量导入
+  - `panelUtils.ts` 组件共用的常量和 DOM 小工具
+- `src/appTiming.ts` 展开收起 / 云同步时间常量；`src/updater.ts` 检查更新的文案、地址和超时
+- `src/*.tsx`（`AppearanceSettings`、`NotificationSettings`、`SettingsChrome`、`ToolDisclosure`、`TopNSegments` 等）：拆分前就已独立的组件，还放在 `src/` 根目录
 - `src/store/deadlineStore.ts`：Zustand 全局状态和所有任务操作（增删改、完成、延期、导入、同步）
 - `src/storage/storage.ts`：存储层。Tauri 下调 Rust 命令读写 SQLite；浏览器下退回 `localStorage` 并写入示例数据
 - `src/runtime/tauri.ts`：所有窗口 / 面板相关 Tauri 命令的封装，非 Tauri 环境下返回无操作的默认值
@@ -20,11 +27,15 @@ ADHD 友好的桌面常驻 Deadline 看板：屏幕右下角常驻一条小信�
   - `task.ts` 任务类型；`taskSorting.ts` 排序；`seed.ts` 示例任务
   - `quickAddParser.ts` 自然语言快速添加解析（规则见 `docs/quick-add-parsing.md`）
   - `commandParser.ts` `/add ...` 命令导入解析；`taskImport.ts` JSON 导入校验
-  - `appearance.ts` 外观偏好；`date.ts` / `timestamp.ts` 时间工具
+  - `appearance.ts` 外观偏好；`date.ts` / `timestamp.ts` / `dueDate.ts` 时间工具；`versionCompare.ts` 版本号比较
 - `src/sync/`：Supabase 同步。`supabaseSync.ts` 拉取 / 合并 / 上传；`owner.ts` 只让 `main` 窗口执行同步，其他窗口通过事件请求；`transport.ts` 超时和取消；`defaultConfig.ts` 默认公共同步项目（anon key，公开的）
 - `src/i18n.ts`：中 / 日 / 英文案
 - `src/*.css`：`styles.css` 主样式，`glass.css` 玻璃材质，`macos-parity.css` macOS 对齐样式
-- `src-tauri/src/lib.rs`：Rust 主体。Tauri 命令（任务 CRUD、设置、窗口定位、拖动、隐藏、托盘、更新）、SQLite 访问、事件广播
+- `src-tauri/src/lib.rs`：只有模块声明和 `run()`（插件、初始化状态、注册命令）
+- `src-tauri/src/state.rs`：`AppState` 和 `deadline-state-changed` 广播；`db.rs`：SQLite 路径、建表迁移、示例任务、任务读写、备份
+- `src-tauri/src/commands/`：前端调用的命令。`tasks.rs` 任务 CRUD / 删除队列 / JSON 导入导出 / 通知调度；`settings.rs` 设置、外观、数据目录、窗口材质；`system.rs` 系统语言、退出重启、开机启动
+- `src-tauri/src/window/`：原生窗口行为。`layout.rs` 尺寸常量和定位；`commands.rs` 显示 / 隐藏 / 展开等面板命令；`fullscreen.rs` 全屏自动隐藏；`pointer.rs` 全局鼠标位置和触发区；`drag.rs` 拖动；`settings_window.rs` 设置窗口；`win32.rs`（仅 Windows）窗口探测工具
+- `src-tauri/src/tray.rs` 托盘和右键菜单；`system.rs` 长时间运行自动重启、开机启动注册表、系统语言
 - `src-tauri/src/panel_state.rs`：面板展开 / 方向状态；`material.rs` 窗口材质；`notifications.rs` 系统通知；`autostart.rs` 开机启动
 - `src-tauri/tauri.conf.json`：窗口定义（`main` 372×44，`panel` 372×600，都透明、无边框、默认隐藏）、updater 配置
 - `scripts/`：`build-release.mjs` 签名打包；`make-latest-json.mjs` 生成 updater 清单；`patch-nsis-update-mode.mjs` NSIS 补丁；`verify-candidate.mjs` 校验安装包签名；`test-*.mjs` 测试
@@ -55,8 +66,8 @@ ADHD 友好的桌面常驻 Deadline 看板：屏幕右下角常驻一条小信�
 - 快速添加完全本地解析，不调用 AI。
 
 ## 已知问题
-- `src-tauri/src/lib.rs`（约 2700 行）和 `src/App.tsx`（约 1850 行）过大，建议逐步拆分（例如把窗口 / 拖动、SQLite、托盘分到独立模块；App 拆出 ExpandedPanel、SettingsPanel）。
-- `docs/cross-platform-development-policy.md` 里写的分支规则（`macos-port-probe`、`windows/*`）已过时，现在按全局约定走 dev / feat；文中的 `src-tauri/src/platform/` 拆分也还没做。
+- `lib.rs` 和 `App.tsx` 已按职责拆开（2026-11-29，纯搬代码）。拆完后最大的文件是 `src-tauri/src/window/layout.rs`（约 430 行）和 `src/components/SettingsPanel.tsx`（约 290 行）。Rust 子模块之间用 `pub(crate)` 互相引用，`run()` 里的 `generate_handler!` 用模块路径注册命令。
+- `docs/cross-platform-development-policy.md` 里写的分支规则（`macos-port-probe`、`windows/*`）已过时，现在按全局约定走 dev / feat；文中的 `src-tauri/src/platform/` 目录没有建，Windows 专用的窗口探测代码目前在 `src-tauri/src/window/win32.rs`，其余平台差异仍是函数级的 `#[cfg(windows)]` / `#[cfg(not(windows))]`。
 - macOS 原生（SwiftUI）版在远程分支 `macos-native-swiftui-experiment`（含 `macos-native/` 目录），没有合进 dev / main，两条线的关系待确认。
 - 没有 lint；React 组件没有测试，测试只覆盖 domain / sync 逻辑。
 
