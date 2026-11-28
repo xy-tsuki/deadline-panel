@@ -7,10 +7,10 @@ use tauri::{AppHandle, Manager};
 #[cfg(windows)]
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
-use crate::get_panel_pointer_state;
 use crate::commands::system::restart_app;
 use crate::db::get_app_setting_value;
 use crate::state::AppState;
+use crate::window::pointer::get_panel_pointer_state;
 #[cfg(windows)]
 use crate::autostart;
 

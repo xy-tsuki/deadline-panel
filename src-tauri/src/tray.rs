@@ -5,14 +5,13 @@ use tauri::image::Image;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-use crate::hide_panel_for_duration;
-use crate::hide_panel_temporarily;
-use crate::report_panel_result;
-use crate::reset_panel_position;
-use crate::show_panel_collapsed;
 use crate::commands::system::restart_app;
 use crate::state::AppState;
 use crate::system::resolved_native_language;
+use crate::window::commands::{
+    hide_panel_for_duration, hide_panel_temporarily, report_panel_result, reset_panel_position,
+};
+use crate::window::layout::show_panel_collapsed;
 
 pub(crate) struct NativeMenuLabels {
     pub(crate) show_panel: &'static str,
