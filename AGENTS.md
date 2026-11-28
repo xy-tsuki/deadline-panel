@@ -30,7 +30,7 @@ ADHD 友好的桌面常驻 Deadline 看板：屏幕右下角常驻一条小信�
 - `scripts/`：`build-release.mjs` 签名打包；`make-latest-json.mjs` 生成 updater 清单；`patch-nsis-update-mode.mjs` NSIS 补丁；`verify-candidate.mjs` 校验安装包签名；`test-*.mjs` 测试
 - `supabase/schema.sql`：云同步的表和 RPC 函数
 - `updates/latest.json`：线上 updater 清单（发版时才改）
-- `docs/`：设计和发布文档（窗口行为、数据库、快速解析规则、跨平台策略、各版本发布检查）
+- `docs/`：设计和发布文档（窗口行为、数据库、快速解析规则、跨平台策略、平台统一计划 `platform-unification.md`、各版本发布检查）
 
 ## 常用命令
 以下都在 Windows 上实际跑过（2026-11-09）：
@@ -56,12 +56,13 @@ ADHD 友好的桌面常驻 Deadline 看板：屏幕右下角常驻一条小信�
 
 ## 已知问题
 - `src-tauri/src/lib.rs`（约 2700 行）和 `src/App.tsx`（约 1850 行）过大，建议逐步拆分（例如把窗口 / 拖动、SQLite、托盘分到独立模块；App 拆出 ExpandedPanel、SettingsPanel）。
-- `docs/cross-platform-development-policy.md` 里写的分支规则（`macos-port-probe`、`windows/*`）已过时，现在按全局约定走 dev / feat；文中的 `src-tauri/src/platform/` 拆分也还没做。
-- macOS 原生（SwiftUI）版在远程分支 `macos-native-swiftui-experiment`（含 `macos-native/` 目录），没有合进 dev / main，两条线的关系待确认。
+- macOS 原生（SwiftUI）版目前仍只在远程分支 `macos-native-swiftui-experiment`（tag `v0.6.2`，含 `macos-native/` 和 `crates/deadline-core/`）上，还没导入 dev / main。统一方案（待用户确认）：业务逻辑收拢到共享 Rust 核心 `crates/deadline-core`，界面两边各自原生，以 Windows 0.6.2 的行为为准，macOS 代码按目录导入、不 merge 实验分支。两边已知的行为差异和分步计划见 `docs/platform-unification.md`。
+- 远程 `macos-port-probe` 是更早的 Tauri 版 macOS 移植（0.5.2），只保留作历史，不在上面开发。
 - 没有 lint；React 组件没有测试，测试只覆盖 domain / sync 逻辑。
 
 ## 项目约定
 - 平台相关的 Rust 代码必须放在 `#[cfg(windows)]` / `#[cfg(target_os = "macos")]` 后面，改一个平台不能破坏另一个平台的编译。
+- 两个平台都按全局约定走 `dev` / `feat/*` / `spike/*`，不再开 `windows/*`、`macos/*` 或按平台划分的长期分支。跨平台规则见 `docs/cross-platform-development-policy.md`。
 - `updates/latest.json` 只在发版时改，且只能指向已上传到 GitHub Release 的文件；一个平台的发版脚本不能删掉另一个平台的条目。
 - 永远不提交 `src-tauri/updater.key`（签名私钥）、`.env`。
 - 新增界面文案要同时补中 / 日 / 英三种（`src/i18n.ts`）。
