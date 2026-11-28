@@ -30,3 +30,15 @@
 ## Git 分支改为 main / dev / feat（2026-11-09）
 - 背景：之前按平台开长期分支（`macos-port-probe`、`codex/*`），main 历史还被改写过一次，分支关系混乱。
 - 结论：main 只通过 dev → main 的 PR 更新，功能在 `feat/*`，实验在 `spike/*`。`docs/cross-platform-development-policy.md` 里旧的分支规则作废，其余平台隔离规则仍然有效。
+
+## 平台统一：共享 Rust 核心，界面各自原生（2026-11-29，待用户确认）
+- 状态：**待用户确认**。方向已在对话中选定，最终以合并 `docs/platform-unification.md` 的 PR 为准。
+- 背景：Windows（Tauri 2 + React，逻辑在 `src/domain/` 和 `src-tauri/`）和 macOS（SwiftUI + `crates/deadline-core`，在 `macos-native-swiftui-experiment` 分支）同一个功能要写两遍，快速添加解析、排序、导入校验、同步失败处理已经不一致，macOS 快速添加还会按 UTC 解释输入。
+- 比较过：A 共享 Rust 核心；B macOS 回到 Tauri（会丢掉 SwiftUI 原生效果）；C 两套并存、只用共享测试用例约束（每个功能仍写两遍）。
+- 结论：
+  - 选 A。业务逻辑只在 `crates/deadline-core` 写一份，Tauri 后端直接依赖它，macOS 通过 FFI 调用。界面和窗口视效两边各自独立，macOS 保留 SwiftUI。
+  - 行为不一致时以 Windows 0.6.2 为准。
+  - macOS 代码按目录导入主线（`crates/deadline-core/`、`macos-native/`），不 merge 实验分支。
+  - 两平台锁定同一版本号，同时发版，共用 `vX.Y.Z` tag；已有的 `v0.6.2`（macOS）和 `windows-v0.6.2` 不动。
+  - 分步计划和差异清单见 `docs/platform-unification.md`。
+- 何时重新考虑：Rust 版快速添加解析无法和 TS 版对齐（共享用例长期不过）；或 macOS 原生界面的维护成本高到不如回到 Tauri。
