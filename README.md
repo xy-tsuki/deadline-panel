@@ -6,9 +6,9 @@ Deadline Panel 是一个 ADHD 友好的 Windows / macOS 桌面常驻 Deadline �
 
 它是一个低干扰、始终可见的环境提示工具：在电脑右下角常驻一个小信息条，提醒你现在正在做什么、最近的 Deadline 是什么、还剩多久。
 
-| 折叠信息条 | 展开面板 |
-| --- | --- |
-| ![折叠状态的信息条](docs/assets/screenshot-strip.png) | <img src="docs/assets/screenshot-panel.png" alt="鼠标靠近后展开的面板" width="372"> |
+![Windows：左，桌面右下角的折叠信息条；右，鼠标靠近后面板在信息条上方展开，鼠标停在第二条任务上显示操作按钮](docs/preview/preview-windows.png)
+
+<sub>示意图：桌面、任务栏、背景窗口是模拟的；信息条和面板是真实前端界面（示例数据）。源文件是 [docs/preview/preview-windows.html](docs/preview/preview-windows.html)。</sub>
 
 ## 核心目标
 

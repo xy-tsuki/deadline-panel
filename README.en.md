@@ -6,9 +6,9 @@ Deadline Panel is an ADHD-friendly, always-on desktop deadline board for Windows
 
 It is a low-distraction, always-visible environmental cue: a small information strip stays in the lower-right corner of your screen and reminds you what you are doing now, what the nearest deadline is, and how much time is left.
 
-| Collapsed strip | Expanded panel |
-| --- | --- |
-| ![Collapsed information strip](docs/assets/screenshot-strip.png) | <img src="docs/assets/screenshot-panel.png" alt="Panel expanded on hover" width="372"> |
+![Windows: left, the collapsed strip at the bottom-right of the desktop; right, the panel expanded above the strip on hover, with the cursor on the second task showing its action buttons](docs/preview/preview-windows.png)
+
+<sub>Illustration: the desktop, taskbar and background window are mock-ups; the strip and panel are the real front-end UI with sample data. Source: [docs/preview/preview-windows.html](docs/preview/preview-windows.html).</sub>
 
 ## Core Goal
 
